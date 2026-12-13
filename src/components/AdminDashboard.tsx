@@ -209,13 +209,35 @@ export function AdminDashboard({
     return unsub;
   }, []);
 
+  const formatAdminAuthError = (err: unknown): string => {
+    const code = (err as { code?: string } | null)?.code || '';
+    switch (code) {
+      case 'auth/unauthorized-domain':
+        return 'Tên miền hiện tại chưa được cấp phép trong Firebase Console (Authentication → Settings → Authorized domains).';
+      case 'auth/popup-closed-by-user':
+        return 'Thầy/Cô đã đóng cửa sổ đăng nhập Google trước khi hoàn tất.';
+      case 'auth/popup-blocked':
+        return 'Trình duyệt đang chặn cửa sổ bật lên (popup). Vui lòng cho phép popup để đăng nhập Google.';
+      case 'auth/too-many-requests':
+        return 'Thử đăng nhập quá nhiều lần. Vui lòng đợi ít phút rồi thử lại.';
+      default:
+        return err instanceof Error ? err.message : 'Đăng nhập quản trị thất bại.';
+    }
+  };
+
   useEffect(() => {
     apiRequest<AdminStatus>('/api/admin/status')
       .then((res) => {
         setStatus(res);
         if (res.configuredEmail) setEmailInput(res.configuredEmail);
       })
-      .catch(() => undefined);
+      .catch((err) => {
+        setAuthError(
+          err instanceof Error
+            ? `Không thể kết nối API quản trị: ${err.message}`
+            : 'Không thể kết nối API quản trị.'
+        );
+      });
   }, []);
 
   const loadOverview = async (tokenToUse: string) => {
@@ -249,31 +271,57 @@ export function AdminDashboard({
     e.preventDefault();
     setAuthError('');
     setAuthLoading(true);
+    const trimmedEmail = emailInput.trim();
     try {
-      // First try Firebase Auth Email/Password if enabled; if unavailable or using server admin, fall back to server auth
+      let currentStatus = status;
+      if (!currentStatus) {
+        currentStatus = await apiRequest<AdminStatus>('/api/admin/status');
+        setStatus(currentStatus);
+      }
+
+      // First try Firebase Auth Email/Password when enabled; only fall back on client Firebase auth mismatch/disabled provider
+      let fbCred: Awaited<ReturnType<typeof signInAdminWithFirebaseEmail>> | null = null;
       try {
-        const fbCred = await signInAdminWithFirebaseEmail(emailInput, passwordInput);
+        fbCred = await signInAdminWithFirebaseEmail(trimmedEmail, passwordInput);
+      } catch (fbErr) {
+        const code = (fbErr as { code?: string } | null)?.code || '';
+        const fallbackCodes = new Set([
+          'auth/operation-not-allowed',
+          'auth/user-not-found',
+          'auth/invalid-credential',
+          'auth/wrong-password',
+          'auth/invalid-email',
+          'auth/missing-password',
+        ]);
+        if (!code || !fallbackCodes.has(code)) {
+          throw fbErr;
+        }
+      }
+
+      if (fbCred) {
         const res = await apiRequest<{ token: string; email: string }>('/api/admin/firebase-login', {
           method: 'POST',
           body: JSON.stringify({ idToken: fbCred.idToken }),
         });
-        await ensureAdminFirestoreDoc(fbCred.user);
+        try {
+          await ensureAdminFirestoreDoc(fbCred.user);
+        } catch {
+          // Non-fatal if Firestore rule requires verified email or doc already exists
+        }
         setPasswordInput('');
         onAdminAuthenticated(res.token, res.email);
         return;
-      } catch {
-        // Fallback to server-side scrypt admin auth when Email/Password provider isn't enabled in Firebase Console
       }
 
-      const endpoint = status?.needsBootstrap ? '/api/admin/bootstrap' : '/api/admin/login';
+      const endpoint = currentStatus.needsBootstrap ? '/api/admin/bootstrap' : '/api/admin/login';
       const res = await apiRequest<{ token: string; email: string }>(endpoint, {
         method: 'POST',
-        body: JSON.stringify({ email: emailInput, password: passwordInput }),
+        body: JSON.stringify({ email: trimmedEmail, password: passwordInput }),
       });
       setPasswordInput('');
       onAdminAuthenticated(res.token, res.email);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Đăng nhập quản trị thất bại.');
+      setAuthError(formatAdminAuthError(err));
     } finally {
       setAuthLoading(false);
     }
@@ -288,10 +336,14 @@ export function AdminDashboard({
         method: 'POST',
         body: JSON.stringify({ idToken }),
       });
-      await ensureAdminFirestoreDoc(user);
+      try {
+        await ensureAdminFirestoreDoc(user);
+      } catch {
+        // Backend session is already issued; Firestore sync will check auth separately if needed
+      }
       onAdminAuthenticated(res.token, res.email);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Không thể đăng nhập bằng Google Firebase Auth.');
+      setAuthError(formatAdminAuthError(err));
     } finally {
       setAuthLoading(false);
     }

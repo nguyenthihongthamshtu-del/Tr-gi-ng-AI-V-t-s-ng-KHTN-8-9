@@ -1,0 +1,13 @@
+{
+  "functions": {
+    "api/[...route].ts": {
+      "includeFiles": "{firebase-applet-config.json,data/db.json}"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/((?!api/|assets/|src/assets/|.*\\.[a-zA-Z0-9]+$).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

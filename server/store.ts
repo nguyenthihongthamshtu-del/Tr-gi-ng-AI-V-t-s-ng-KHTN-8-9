@@ -42,8 +42,25 @@ export interface DatabaseSchema {
   aiConfig: AiSystemConfig;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
+const BUNDLED_DB_FILE = path.resolve(process.cwd(), 'data', 'db.json');
+
+function isDirWritable(dir: string): boolean {
+  try {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const probe = path.join(dir, `.probe_${process.pid}`);
+    fs.writeFileSync(probe, '1', 'utf-8');
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const USE_TMP_STORAGE = Boolean(process.env.VERCEL) || !isDirWritable(path.resolve(process.cwd(), 'data'));
+const DATA_DIR = USE_TMP_STORAGE ? '/tmp/hp-biology-data' : path.resolve(process.cwd(), 'data');
+const UPLOADS_DIR = USE_TMP_STORAGE ? '/tmp/hp-biology-uploads' : path.resolve(process.cwd(), 'uploads');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 if (!fs.existsSync(DATA_DIR)) {
@@ -55,7 +72,20 @@ if (!fs.existsSync(UPLOADS_DIR)) {
 
 export const getUploadsDir = (): string => UPLOADS_DIR;
 
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+function resolveSessionSecret(): string {
+  if (process.env.SESSION_SECRET?.trim()) {
+    return process.env.SESSION_SECRET.trim();
+  }
+  const serverEntropy = [process.env.ADMIN_PASSWORD, process.env.GEMINI_API_KEY, process.env.ADMIN_EMAIL]
+    .filter(Boolean)
+    .join('|');
+  if (process.env.VERCEL && serverEntropy) {
+    return crypto.createHash('sha256').update(serverEntropy).digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 
 function createDefaultDb(): DatabaseSchema {
   return {
@@ -74,13 +104,19 @@ function createDefaultDb(): DatabaseSchema {
 }
 
 function loadDb(): DatabaseSchema {
-  if (!fs.existsSync(DB_FILE)) {
+  const sourceFile = fs.existsSync(DB_FILE)
+    ? DB_FILE
+    : fs.existsSync(BUNDLED_DB_FILE)
+      ? BUNDLED_DB_FILE
+      : null;
+
+  if (!sourceFile) {
     const fresh = createDefaultDb();
     saveDb(fresh);
     return fresh;
   }
   try {
-    const raw = fs.readFileSync(DB_FILE, 'utf-8');
+    const raw = fs.readFileSync(sourceFile, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
     const defaults = createDefaultDb();
     const rawAiConfig = parsed.aiConfig as Partial<AiSystemConfig> | undefined;
@@ -134,9 +170,16 @@ function loadDb(): DatabaseSchema {
 export const db: DatabaseSchema = loadDb();
 
 export function saveDb(target: DatabaseSchema = db): void {
-  const tmpPath = `${DB_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(target, null, 2), 'utf-8');
-  fs.renameSync(tmpPath, DB_FILE);
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmpPath = `${DB_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(target, null, 2), 'utf-8');
+    fs.renameSync(tmpPath, DB_FILE);
+  } catch (err) {
+    console.warn('Unable to persist local db.json:', err instanceof Error ? err.message : err);
+  }
 }
 
 export function normalizeName(name: string): string {
