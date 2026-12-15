@@ -1,15 +1,20 @@
+import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import { createApiApp } from './server/app.ts';
 
 async function startServer() {
   const app = createApiApp();
+  const httpServer = http.createServer(app);
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
     const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
       createViteServer({
-        server: { middlewareMode: true },
+        server: {
+          middlewareMode: true,
+          ws: { server: httpServer },
+        },
         appType: 'spa',
       })
     );
@@ -46,7 +51,7 @@ async function startServer() {
   };
 
   const port = resolvePort();
-  app.listen(port, '0.0.0.0', () => {
+  httpServer.listen(port, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${port}`);
   });
 }
