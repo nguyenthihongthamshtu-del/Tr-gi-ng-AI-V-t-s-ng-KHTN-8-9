@@ -1,4 +1,7 @@
 {
+  "framework": "vite",
+  "installCommand": "npm install --include=dev --legacy-peer-deps",
+  "buildCommand": "npm run build",
   "functions": {
     "api/index.ts": {
       "includeFiles": "{firebase-applet-config.json,data/db.json}"
